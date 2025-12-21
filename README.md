@@ -155,14 +155,6 @@ TELEGRAM_PATH=C:/Custom/Path/To/Telegram Desktop/tdata
 
 Или измените `settings.py` напрямую.
 
-### Переменные окружения
-
-Создайте файл `.env` для пользовательских путей:
-
-```env
-TELEGRAM_PATH=C:/ProgramData/Telegram Desktop/tdata
-```
-
 ## Структура результатов
 
 По-умолчанию создаются 2 выходыне директории:
