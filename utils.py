@@ -1,14 +1,57 @@
+import gzip
 import os
 import struct
-import traceback
 from hashlib import md5, pbkdf2_hmac, sha1, sha256, sha512
 from io import BytesIO
 from pathlib import Path
 
+import filetype
 import tgcrypto
 from Crypto.Cipher import AES
+from PIL import Image, UnidentifiedImageError
 
 from settings import BLOCK_SIZE, HEADER_PARTS_SIZES
+
+_PIL_FORMAT_TO_EXT = {
+    "JPEG": ".jpg",
+    "JPG": ".jpg",
+    "PNG": ".png",
+    "GIF": ".gif",
+    "WEBP": ".webp",
+    "BMP": ".bmp",
+    "TIFF": ".tiff",
+    "TIF": ".tif",
+    "ICO": ".ico",
+    "MPO": ".mpo",
+    "JP2": ".jp2",
+    "JPEG2000": ".jp2",
+    "PCX": ".pcx",
+    "TGA": ".tga",
+}
+
+_TDEF_FORMAT_BYTE_TO_EXT: dict[int, str] = {}
+
+_PARTIAL_PREFIX = b"partial:"
+
+
+def telegram_cache_plaintext(data: bytes) -> bytes:
+    if data.startswith(_PARTIAL_PREFIX):
+        return data[len(_PARTIAL_PREFIX) :]
+    return data
+
+
+def _gzip_stream_complete(data: bytes) -> bool:
+    if len(data) < 10 or data[:2] != b"\x1f\x8b":
+        return False
+    if len(data) > 8 * 1024 * 1024:
+        return True
+    try:
+        gzip.decompress(data)
+        return True
+    except EOFError:
+        return False
+    except OSError:
+        return False
 
 
 def read_tdf(file: Path) -> tuple[bytes, int]:
@@ -101,24 +144,55 @@ def read_part(data: bytes, start: int, size: int) -> tuple[bytes, int]:
     return part, start
 
 
-def get_extension(data: bytes, src_path: str) -> str:
+def _extension_by_magic_legacy(data: bytes, src_path: str) -> str:
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return ".png"
-    elif (
+    if (
         data.startswith(b"\xff\xd8\xff")
-        or data[6:10] == b"JFIF"
-        or data[6:10] == b"Exif"
+        or (len(data) >= 10 and data[6:10] in (b"JFIF", b"Exif"))
         or b"JFIF" in data[:100]
     ):
         return ".jpg"
-    elif b"WEBP" in data[:100]:
+    if b"WEBP" in data[:100]:
         return ".webp"
-    elif data.startswith(b"GIF87a") or data.startswith(b"GIF89a"):
+    if data.startswith(b"GIF87a") or data.startswith(b"GIF89a"):
         return ".gif"
-    elif data[4:8] == b"ftyp":
+    if len(data) >= 8 and data[4:8] == b"ftyp":
         return ".mp4"
-    else:
-        return Path(src_path).suffix
+    return Path(src_path).suffix
+
+
+def get_extension(
+    data: bytes, src_path: str, tdef_format_byte: int | None = None
+) -> str:
+    data = telegram_cache_plaintext(data)
+
+    if tdef_format_byte is not None:
+        hinted = _TDEF_FORMAT_BYTE_TO_EXT.get(tdef_format_byte)
+        if hinted:
+            return hinted
+
+    if data:
+        try:
+            with Image.open(BytesIO(data)) as im:
+                fmt = im.format
+            if fmt:
+                ext = _PIL_FORMAT_TO_EXT.get(fmt)
+                if ext:
+                    return ext
+                return f".{fmt.lower()}"
+        except (UnidentifiedImageError, OSError, ValueError):
+            pass
+
+        kind = filetype.guess(data)
+
+        if kind is not None and kind.extension:
+            ext = f".{kind.extension}"
+            if ext == ".gz" and not _gzip_stream_complete(data):
+                return ".gz.incomplete"
+            return ext
+
+    return _extension_by_magic_legacy(data, src_path)
 
 
 def decrypt(src_file: Path, dest_file: Path, key: bytes):
@@ -130,7 +204,7 @@ def decrypt(src_file: Path, dest_file: Path, key: bytes):
         assert header == b"TDEF", "Invalid file header"
 
         salt, start = read_part(content, start, HEADER_PARTS_SIZES["SALT_SIZE"])
-        format, start = read_part(content, start, HEADER_PARTS_SIZES["FORMAT_SIZE"])
+        format_raw, start = read_part(content, start, HEADER_PARTS_SIZES["FORMAT_SIZE"])
         reserved1, start = read_part(
             content, start, HEADER_PARTS_SIZES["RESERVED1_SIZE"]
         )
@@ -163,16 +237,21 @@ def decrypt(src_file: Path, dest_file: Path, key: bytes):
         cipher = AES.new(derived_key, AES.MODE_CTR, initial_value=bytes(iiv), nonce=b"")
 
         decrypted_data = cipher.decrypt(encrypted_data)
+        payload = telegram_cache_plaintext(decrypted_data)
 
         dest_file_with_ext = dest_file.with_suffix(
-            get_extension(decrypted_data, str(src_file))
+            get_extension(
+                decrypted_data,
+                str(src_file),
+                tdef_format_byte=format_raw[0] if format_raw else None,
+            )
         )
 
         # Pre-create all directories
         dest_file_with_ext.parent.mkdir(parents=True, exist_ok=True)
 
         with open(dest_file_with_ext, "wb") as f:
-            f.write(decrypted_data)
+            f.write(payload)
 
     except Exception as e:
         # traceback.print_exc()

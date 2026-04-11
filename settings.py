@@ -42,4 +42,6 @@ COMBINE_EXTENSIONS = [
     "webp",
     "gif",
     "mp4",
+    "webm",
+    "mov",
 ]
