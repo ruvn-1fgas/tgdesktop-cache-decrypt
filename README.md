@@ -1,7 +1,7 @@
 # Telegram Desktop Cache Decryptor
 
 [![Python Version](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
-[![Tested Version](https://img.shields.io/badge/Telegram%20Desktop-v6.3.9%20x64-blue.svg)](https://desktop.telegram.org/)
+[![Tested Version](https://img.shields.io/badge/Telegram%20Desktop-v6.7.5%20x64-blue.svg)](https://desktop.telegram.org/)
 
 Python tool to decrypt and extract cached media files from Telegram Desktop.\
 Recover photos, videos, GIFs, and other media files stored in Telegram's encrypted cache.
