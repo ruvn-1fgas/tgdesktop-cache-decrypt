@@ -1,24 +1,32 @@
 # Telegram Desktop Cache Decryptor
 
 [![Python Version](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
-[![Tested Version](https://img.shields.io/badge/Telegram%20Desktop-v6.7.5%20x64-blue.svg)](https://desktop.telegram.org/)
+[![Tested Version](https://img.shields.io/badge/Telegram%20Desktop-v6.8.2%20x64-blue.svg)](https://desktop.telegram.org/)
 
-Python tool to decrypt and extract cached media files from Telegram Desktop.\
-Recover photos, videos, GIFs, and other media files stored in Telegram's encrypted cache.
+Python tool to decrypt and extract data from Telegram Desktop `tdata`:\
+recover cached media, export per-account local storage as JSON, and decrypt **MTProto session authorization** (auth keys per DC).
+
+## Features
+
+- **Media cache** - decrypt `user_data` cache files and collect images/videos into a flat folder
+- **Account data** - parse per-account `tdata` folders (16-hex IDs), map/LSK, TDF/binlog
+- **MTProto authorization** - `user_id`, `main_dc_id`, and `auth_keys` (256-byte keys per DC as hex), suitable for building a Telethon/Pyrogram-style client session without re-login
+- **Structured JSON export** - drafts, stickers, saved GIFs, locations, settings, map entries, and more
 
 ## How It Works
 
-Telegram Desktop stores cached media in an encrypted format.\
-This tool:
+Telegram Desktop stores encrypted data in `tdata`. This tool:
 
 1. **Extracts the Local Encryption Key** from Telegram's `key_datas` file
 2. **Decrypts the Master Key** using PBKDF2 and AES-IGE encryption
-3. **Processes Cache Files** in the `user_data` directory
-4. **Decrypts Each File** using AES-CTR mode with derived keys
-5. **Identifies File Types** by analyzing file signatures
-6. **Organizes Output** into structured directories
+3. **Parses account folders** in `tdata` (16-hex subdirectories) and reads LSK/map/TDF storage
+4. **Decrypts MTProto authorization** from per-account `*s` files and exports session fields as JSON
+5. **Processes cache files** in the `user_data` directory
+6. **Decrypts each cache file** using AES-CTR (and TDEF handling for labeled media paths)
+7. **Identifies file types** by analyzing file signatures
+8. **Organizes output** into three directories (recreated on each run)
 
-The decryption process uses the same cryptographic algorithms that Telegram Desktop uses internally, ensuring perfect compatibility.
+The decryption process uses the same cryptographic algorithms that Telegram Desktop uses internally.
 
 ## Prerequisites
 
@@ -62,9 +70,48 @@ Or modify `settings.py` directly.
 
 ## Output Structure
 
-The tool creates two output directories:
+The tool creates three output directories:
 
-### 1. `decrypted/`
+### 1. `decrypted_account/`
+
+Per-account JSON export. Folder name is `user_id` from MTProto auth, or the 16-hex `tdata` folder id if auth was not found.
+
+```
+decrypted_account/
+└── <user_id>/
+    ├── mtp_auth.json          # MTProto session (see below)
+    ├── drafts.json
+    ├── recent_stickers.json
+    ├── faved_stickers.json
+    ├── saved_gifs.json
+    ├── installed_sticker_sets.json
+    ├── featured_sticker_sets.json
+    ├── user_settings.json
+    ├── recent_hashtags_bots.json
+    ├── locations.json
+    └── map_entries.json
+```
+
+Only non-empty sections are written. After the run, the console prints a summary per account (drafts count, sticker sets, MTProto auth status, etc.).
+
+#### `mtp_auth.json`
+
+Decrypted MTProto authorization from Telegram Desktop's serialized MTP blob:
+
+```json
+{
+  "user_id": 123456789,
+  "main_dc_id": 2,
+  "auth_keys": [
+    { "dc_id": 2, "auth_key_hex": "..." }
+  ],
+  "keys_to_destroy": []
+}
+```
+
+Each `auth_key_hex` is a 256-byte MTProto auth key for that data center. You can use these fields to authorize API clients (e.g. Telethon) without scanning a QR code again.
+
+### 2. `decrypted/`
 
 Contains the full decrypted cache structure, preserving Telegram's original directory hierarchy:
 
@@ -82,9 +129,9 @@ decrypted/
 │   └── ...
 ```
 
-### 2. `decrypted_combined/`
+### 3. `decrypted_combined/`
 
-Contains all media files (matching [`COMBINE_EXTENSIONS`](settings.py#L39)) in a single flat directory for easy browsing:
+Contains all media files (matching [`COMBINE_EXTENSIONS`](settings.py#L44)) in a single flat directory for easy browsing:
 
 ```
 decrypted_combined/
@@ -97,23 +144,33 @@ decrypted_combined/
 
 **Note:** If files have identical names, automatic numbering is applied (e.g., `XXXXXXXXXXXX_1.jpg`, `XXXXXXXXXXXX_2.jpg`).
 
-# Telegram Desktop Cache Decryptor
+---
 
-**Инструмент для восстановления медиафайлов из зашифрованного кеша Telegram**
+# Telegram Desktop Cache Decryptor (RU)
+
+**Инструмент для расшифровки `tdata` Telegram Desktop:** восстановление кеш-медиа, экспорт локальных данных аккаунта в JSON и расшифровка **MTProto-авторизации**.
+
+## Возможности
+
+- **Кеш медиа** - расшифровка файлов в `user_data` и сбор изображений/видео в плоскую папку
+- **Данные аккаунта** - разбор папок аккаунтов в `tdata` (16 hex), map/LSK, TDF/binlog
+- **MTProto-авторизация** - `user_id`, `main_dc_id`, `auth_keys` (256-байтные ключи по DC в hex); подходит для сессии Telethon/Pyrogram без повторного входа
+- **JSON-экспорт** - черновики, стикеры, сохранённые GIF, locations, настройки, записи map и др.
 
 ## Как это работает
 
-Telegram Desktop хранит кешированные медиафайлы в зашифрованном виде\
-Этот инструмент:
+Telegram Desktop хранит зашифрованные данные в `tdata`. Инструмент:
 
-1. **Извлекает локальный ключ шифрования** из файла `key_datas` Telegram
-2. **Расшифровывает мастер-ключ** используя PBKDF2 и шифрование AES-IGE
-3. **Обрабатывает файлы кеша** из директории `user_data`
-4. **Расшифровывает каждый файл** используя режим AES-CTR с производными ключами
-5. **Определяет типы файлов** по сигнатурам файлов
-6. **Сохраняет результат** в структурированные директории
+1. **Извлекает локальный ключ шифрования** из файла `key_datas`
+2. **Расшифровывает мастер-ключ** (PBKDF2 + AES-IGE)
+3. **Разбирает папки аккаунтов** в `tdata` (16 hex) и читает LSK/map/TDF
+4. **Расшифровывает MTProto-авторизацию** из файлов `*s` и сохраняет поля сессии в JSON
+5. **Обрабатывает кеш** в `user_data`
+6. **Расшифровывает каждый файл кеша** (AES-CTR, TDEF для размеченных media-путей)
+7. **Определяет типы файлов** по сигнатурам
+8. **Сохраняет результат** в три каталога (пересоздаются при каждом запуске)
 
-Процесс расшифровки использует те же криптографические алгоритмы, что и сам Telegram Desktop, что обеспечивает полную совместимость.
+Используются те же криптографические алгоритмы, что и в Telegram Desktop.
 
 ## Требования
 
@@ -139,29 +196,66 @@ pip install -r requirements.txt
 
 ### Базовое
 
-Запуск скрипта:
-
 ```bash
 python main.py
 ```
 
 ### Нестандартный путь к Telegram
 
-Если Telegram установлен в нестандартном месте, создайте файл `.env`:
+Создайте `.env`:
 
 ```env
 TELEGRAM_PATH=C:/Custom/Path/To/Telegram Desktop/tdata
 ```
 
-Или измените `settings.py` напрямую.
+Или измените `settings.py`.
 
 ## Структура результатов
 
-По-умолчанию создаются 2 выходыне директории:
+Создаются три выходные директории:
 
-### 1. `decrypted/`
+### 1. `decrypted_account/`
 
-Содержит полную расшифрованную структуру кеша, сохраняя оригинальную иерархию Telegram:
+JSON по каждому аккаунту. Имя папки - `user_id` из MTProto, либо 16-hex id папки в `tdata`, если авторизация не найдена.
+
+```
+decrypted_account/
+└── <user_id>/
+    ├── mtp_auth.json          # сессия MTProto (см. ниже)
+    ├── drafts.json
+    ├── recent_stickers.json
+    ├── faved_stickers.json
+    ├── saved_gifs.json
+    ├── installed_sticker_sets.json
+    ├── featured_sticker_sets.json
+    ├── user_settings.json
+    ├── recent_hashtags_bots.json
+    ├── locations.json
+    └── map_entries.json
+```
+
+Пустые разделы не записываются. В консоли выводится сводка по аккаунтам.
+
+#### `mtp_auth.json`
+
+Расшифрованная MTProto-авторизация:
+
+```json
+{
+  "user_id": 123456789,
+  "main_dc_id": 2,
+  "auth_keys": [
+    { "dc_id": 2, "auth_key_hex": "..." }
+  ],
+  "keys_to_destroy": []
+}
+```
+
+`auth_key_hex` - 256-байтный auth key для соответствующего DC. Эти данные можно использовать для входа через API-клиент (например, Telethon) без повторной авторизации.
+
+### 2. `decrypted/`
+
+Полная расшифрованная структура кеша:
 
 ```
 decrypted/
@@ -170,24 +264,19 @@ decrypted/
 │   │   ├── 0/
 │   │   │   ├── 00/
 │   │   │   │   ├── XXXXXXXXXXXX.png
-│   │   │   │   ├── XXXXXXXXXXXX.jpg
-│   │   │   │   └── ...
-│   │   │   ├── 0A/
 │   │   │   │   └── ...
 │   └── ...
 ```
 
-### 2. `decrypted_combined/`
+### 3. `decrypted_combined/`
 
-Содержит все медиафайлы (соответствующие [`COMBINE_EXTENSIONS`](settings.py#L39)) в одной плоской директории для удобного просмотра:
+Медиафайлы ([`COMBINE_EXTENSIONS`](settings.py#L44)) в одной плоской директории:
 
 ```
 decrypted_combined/
 ├── XXXXXXXXXXXX.jpg
 ├── XXXXXXXXXXXX.png
-├── XXXXXXXXXXXX.mp4
-├── XXXXXXXXXXXX.gif
 └── ...
 ```
 
-**Примечание:** Если файлы имеют одинаковые имена, применяется автоматическая нумерация (например, `XXXXXXXXXXXX_1.jpg`, `XXXXXXXXXXXX_2.jpg`).
+**Примечание:** при совпадении имён добавляется нумерация (`XXXXXXXXXXXX_1.jpg`, …).
