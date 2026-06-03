@@ -5,7 +5,14 @@ from pathlib import Path
 
 from tqdm import tqdm
 
-from settings import COMBINE_EXTENSIONS, KEY_PATH, TELEGRAM_PATH, USER_DATA_DIR
+from account import extract_all, save_json
+from settings import (
+    ACCOUNT_OUTPUT_DIR,
+    COMBINE_EXTENSIONS,
+    KEY_PATH,
+    TELEGRAM_PATH,
+    USER_DATA_DIR,
+)
 from utils import decrypt, decrypt_key, get_local_key, read_steams, read_tdf
 
 
@@ -58,15 +65,65 @@ def print_decrypted_stats(decrypted_root: Path) -> None:
     )
 
 
+def _print_account_stats(accounts: list[dict]) -> None:
+    print(f"\nAccount data ({ACCOUNT_OUTPUT_DIR}):")
+    if not accounts:
+        print("  No accounts found")
+        return
+
+    for data in accounts:
+        name = data["account"]
+        print(f"\n  [{name}]")
+        mtp = data.get("mtp_auth")
+        if mtp:
+            total_keys = len(mtp.get("auth_keys", []))
+            print(
+                f"    MTProto auth         : user_id={mtp['user_id']}, "
+                f"dc={mtp['main_dc_id']}, keys={total_keys}"
+            )
+        else:
+            print("    MTProto auth key     : not found")
+        print(f"    Drafts               : {len(data.get('drafts', []))}")
+        print(f"    Recent stickers      : {len(data.get('recent_stickers', []))}")
+        print(f"    Faved stickers       : {len(data.get('faved_stickers', []))}")
+        print(f"    Saved GIFs           : {len(data.get('saved_gifs', []))}")
+        installed = data.get("installed_sticker_sets", [])
+        featured = data.get("featured_sticker_sets", [])
+        print(f"    Installed sticker sets: {len(installed)}")
+        print(f"    Featured sticker sets : {len(featured)}")
+        hb = data.get("recent_hashtags_bots", {})
+        wh = len(hb.get("write_hashtags", []))
+        sh = len(hb.get("search_hashtags", []))
+        bots = len(hb.get("bots", []))
+        print(f"    Write hashtags       : {wh}")
+        print(f"    Search hashtags      : {sh}")
+        print(f"    Recent inline bots   : {bots}")
+        us = data.get("user_settings", {})
+        print(f"    User settings keys   : {len(us)}")
+        print(f"    Map entries          : {len(data.get('map_entries', []))}")
+        if installed:
+            print("    Installed sticker sets (run downloader.py to get images):")
+            for s in installed[:10]:
+                print(
+                    f"      [{s.get('sticker_count', '?'):3}] "
+                    f"{s.get('title', '?')!r:30}  {s.get('url', '')}"
+                )
+
+
 def main():
-    files = get_files()
-    print(f"Found {len(files)} files in {USER_DATA_DIR}")
 
     key_data, version = read_tdf(KEY_PATH)
     salt, key_encrypted, info_encrypted = read_steams(key_data)
 
     local_key = get_local_key(salt)
     key_decrypted = decrypt_key(key_encrypted, local_key)
+
+    print("\nExtracting account data...")
+    accounts = extract_all(TELEGRAM_PATH, key_decrypted)
+    save_json(accounts, ACCOUNT_OUTPUT_DIR)
+
+    files = get_files()
+    print(f"Found {len(files)} files in {USER_DATA_DIR}")
 
     for file in tqdm(files, desc="Decrypting files"):
         decrypt(
@@ -89,6 +146,8 @@ def main():
             )
             counter += 1
         shutil.copy2(file, dest_file)
+
+    _print_account_stats(accounts)
 
 
 if __name__ == "__main__":

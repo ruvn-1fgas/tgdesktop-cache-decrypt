@@ -82,6 +82,31 @@ def read_qt_bytearray(stream: BytesIO) -> bytes:
     return stream.read(size)
 
 
+def read_uint32(stream: BytesIO) -> int:
+    return struct.unpack(">I", stream.read(4))[0]
+
+
+def read_int32(stream: BytesIO) -> int:
+    return struct.unpack(">i", stream.read(4))[0]
+
+
+def read_uint64(stream: BytesIO) -> int:
+    return struct.unpack(">Q", stream.read(8))[0]
+
+
+def read_int64(stream: BytesIO) -> int:
+    return struct.unpack(">q", stream.read(8))[0]
+
+
+def read_str(stream: BytesIO) -> str:
+    """Read a Qt QString: big-endian uint32 byte length + UTF-16-BE data.
+    Returns empty string for null/empty strings."""
+    size = struct.unpack(">I", stream.read(4))[0]
+    if size == 0xFFFFFFFF or size == 0:
+        return ""
+    return stream.read(size).decode("utf-16-be", errors="replace")
+
+
 def read_steams(data: bytes) -> list[bytes]:
     result = []
     stream = BytesIO(data)
@@ -195,26 +220,23 @@ def get_extension(
     return _extension_by_magic_legacy(data, src_path)
 
 
-def decrypt(src_file: Path, dest_file: Path, key: bytes):
+def decrypt_tdef_payload(src_file: Path, key: bytes) -> bytes | None:
+    """Decrypt a TDEF cache/binlog file and return raw payload bytes."""
     try:
         file_size = os.stat(src_file).st_size
         content = open(src_file, "rb").read()
 
         header, start = read_part(content, 0, HEADER_PARTS_SIZES["HEADER_SIZE"])
-        assert header == b"TDEF", "Invalid file header"
+        if header != b"TDEF":
+            return None
 
         salt, start = read_part(content, start, HEADER_PARTS_SIZES["SALT_SIZE"])
-        format_raw, start = read_part(content, start, HEADER_PARTS_SIZES["FORMAT_SIZE"])
-        reserved1, start = read_part(
-            content, start, HEADER_PARTS_SIZES["RESERVED1_SIZE"]
-        )
-        reserved2, start = read_part(
-            content, start, HEADER_PARTS_SIZES["RESERVED2_SIZE"]
-        )
-        app_ver, start = read_part(content, start, HEADER_PARTS_SIZES["APP_VER_SIZE"])
-        check_sum, start = read_part(
-            content, start, HEADER_PARTS_SIZES["CHECK_SUM_SIZE"]
-        )
+        read_part(content, start, HEADER_PARTS_SIZES["FORMAT_SIZE"])
+        start += HEADER_PARTS_SIZES["FORMAT_SIZE"]
+        start += HEADER_PARTS_SIZES["RESERVED1_SIZE"]
+        start += HEADER_PARTS_SIZES["RESERVED2_SIZE"]
+        start += HEADER_PARTS_SIZES["APP_VER_SIZE"]
+        start += HEADER_PARTS_SIZES["CHECK_SUM_SIZE"]
 
         m = sha256(key[:128])
         m.update(salt[:32])
@@ -224,35 +246,45 @@ def decrypt(src_file: Path, dest_file: Path, key: bytes):
         m.update(salt[32:64])
         iv = m.digest()
 
-        # File Size - Magic - Header - Tail
         data_size = file_size - 4 - 112 - 16
-        assert data_size % BLOCK_SIZE == 0, "Invalid data size"
+        if data_size <= 0 or data_size % BLOCK_SIZE != 0:
+            return None
 
         encrypted_data = content[start : start + data_size]
-        start += data_size
-
         iiv = bytearray(iv[:16])
         iiv[15] = (iiv[15] + 3) % 256
 
         cipher = AES.new(derived_key, AES.MODE_CTR, initial_value=bytes(iiv), nonce=b"")
+        return telegram_cache_plaintext(cipher.decrypt(encrypted_data))
+    except Exception:
+        return None
 
-        decrypted_data = cipher.decrypt(encrypted_data)
-        payload = telegram_cache_plaintext(decrypted_data)
+
+def decrypt(src_file: Path, dest_file: Path, key: bytes):
+    try:
+        content = open(src_file, "rb").read()
+        if content[:4] != b"TDEF":
+            return
+
+        format_off = HEADER_PARTS_SIZES["HEADER_SIZE"] + HEADER_PARTS_SIZES["SALT_SIZE"]
+        format_byte = content[format_off] if len(content) > format_off else None
+
+        decrypted_data = decrypt_tdef_payload(src_file, key)
+        if decrypted_data is None:
+            return
 
         dest_file_with_ext = dest_file.with_suffix(
             get_extension(
                 decrypted_data,
                 str(src_file),
-                tdef_format_byte=format_raw[0] if format_raw else None,
+                tdef_format_byte=format_byte,
             )
         )
 
-        # Pre-create all directories
         dest_file_with_ext.parent.mkdir(parents=True, exist_ok=True)
 
         with open(dest_file_with_ext, "wb") as f:
-            f.write(payload)
+            f.write(decrypted_data)
 
-    except Exception as e:
-        # traceback.print_exc()
+    except Exception:
         pass

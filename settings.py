@@ -7,15 +7,16 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
-def create_dir(path: str):
-    if os.path.exists(path):
+def ensure_dir(path: str, *, wipe: bool = True) -> None:
+    if wipe and os.path.exists(path):
         shutil.rmtree(path)
 
     os.makedirs(path, exist_ok=True)
 
 
-create_dir("decrypted")
-create_dir("decrypted_combined")
+ensure_dir("decrypted_account")
+ensure_dir("decrypted")
+ensure_dir("decrypted_combined")
 
 
 TELEGRAM_PATH = Path(
@@ -35,6 +36,10 @@ HEADER_PARTS_SIZES = {
     "APP_VER_SIZE": 8,
     "CHECK_SUM_SIZE": 32,
 }
+
+ACCOUNT_OUTPUT_DIR = Path("decrypted_account")
+DECRYPTED_DIR = Path("decrypted")
+DECRYPTED_COMBINED_DIR = Path("decrypted_combined")
 
 COMBINE_EXTENSIONS = [
     "png",
