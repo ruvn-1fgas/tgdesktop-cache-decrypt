@@ -1,7 +1,7 @@
 # Telegram Desktop Cache Decryptor
 
 [![Python Version](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
-[![Tested Version](https://img.shields.io/badge/Telegram%20Desktop-v6.8.2%20x64-blue.svg)](https://desktop.telegram.org/)
+[![Tested Version](https://img.shields.io/badge/Telegram%20Desktop-v7.2.5%20x64-blue.svg)](https://desktop.telegram.org/)
 
 Python tool to decrypt and extract data from Telegram Desktop `tdata`:\
 recover cached media, export per-account local storage as JSON, and decrypt **MTProto session authorization** (auth keys per DC).
