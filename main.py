@@ -139,7 +139,15 @@ def main():
         ensure_dir(out_dir)
 
     key_data, version = read_tdf(KEY_PATH)
-    salt, key_encrypted, info_encrypted = read_steams(key_data)
+    streams = read_steams(key_data)
+    if len(streams) < 2:
+        raise SystemExit(
+            f"Unexpected key_datas layout: {len(streams)} field(s), need at least 2"
+        )
+    # Fields: salt, encrypted local key, encrypted account info, then any
+    # fields newer Telegram versions append (7.5 adds a 4th). Only the first
+    # two are needed to recover the local key.
+    salt, key_encrypted = streams[0], streams[1]
 
     local_key = get_local_key(salt)
     key_decrypted = decrypt_key(key_encrypted, local_key)
