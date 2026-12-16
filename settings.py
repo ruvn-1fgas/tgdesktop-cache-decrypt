@@ -1,5 +1,4 @@
 import os
-import shutil
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -7,23 +6,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
-def ensure_dir(path: str, *, wipe: bool = True) -> None:
-    if wipe and os.path.exists(path):
-        shutil.rmtree(path)
-
-    os.makedirs(path, exist_ok=True)
-
-
-ensure_dir("decrypted_account")
-ensure_dir("decrypted")
-ensure_dir("decrypted_combined")
-
-
 TELEGRAM_PATH = Path(
     os.getenv("TELEGRAM_PATH", "C:/ProgramData/Telegram Desktop/tdata")
 )
 KEY_PATH = TELEGRAM_PATH / "key_datas"
 USER_DATA_DIR = TELEGRAM_PATH / "user_data"
+# Extra accounts store their media cache in user_data#2, user_data#3, ...
+USER_DATA_DIR_PREFIX = "user_data"
 
 BLOCK_SIZE = 16
 

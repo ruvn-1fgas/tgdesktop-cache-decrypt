@@ -1,12 +1,11 @@
-import gzip
 import os
 import struct
+import zlib
 from hashlib import md5, pbkdf2_hmac, sha1, sha256, sha512
 from io import BytesIO
 from pathlib import Path
 
 import filetype
-import tgcrypto
 from Crypto.Cipher import AES
 from PIL import Image, UnidentifiedImageError
 
@@ -40,18 +39,50 @@ def telegram_cache_plaintext(data: bytes) -> bytes:
     return data
 
 
+_GZIP_MAX_CHECK_SIZE = 8 * 1024 * 1024
+_GZIP_MAX_OUTPUT = 256 * 1024 * 1024
+
+
+def _gzip_stream_end(data: bytes) -> int | None:
+    """Return the offset where the first gzip member ends, or None if truncated.
+
+    Cache payloads are padded to the 16-byte AES block with 0-15 random bytes,
+    so anything after the gzip stream is padding, not a second member.
+    """
+    if len(data) < 18 or data[:2] != b"\x1f\x8b":
+        return None
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    pending = data
+    total = 0
+    try:
+        # Decompress in bounded steps and discard the output, so a gzip bomb
+        # can neither hold much memory nor run for too long.
+        while pending and not d.eof:
+            total += len(d.decompress(pending, 1024 * 1024))
+            if total > _GZIP_MAX_OUTPUT:
+                return None
+            pending = d.unconsumed_tail
+    except zlib.error:
+        return None
+    if not d.eof:
+        return None
+    return len(data) - len(d.unused_data)
+
+
 def _gzip_stream_complete(data: bytes) -> bool:
     if len(data) < 10 or data[:2] != b"\x1f\x8b":
         return False
-    if len(data) > 8 * 1024 * 1024:
+    if len(data) > _GZIP_MAX_CHECK_SIZE:
         return True
-    try:
-        gzip.decompress(data)
-        return True
-    except EOFError:
-        return False
-    except OSError:
-        return False
+    return _gzip_stream_end(data) is not None
+
+
+def strip_gzip_padding(data: bytes) -> bytes:
+    """Drop the AES block padding after a complete gzip stream."""
+    if data[:2] != b"\x1f\x8b" or len(data) > _GZIP_MAX_CHECK_SIZE:
+        return data
+    end = _gzip_stream_end(data)
+    return data[:end] if end is not None else data
 
 
 def read_tdf(file: Path) -> tuple[bytes, int]:
@@ -120,6 +151,34 @@ def read_steams(data: bytes) -> list[bytes]:
     return result
 
 
+def ige256_decrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """AES-256-IGE decryption (same convention as tgcrypto / OpenSSL AES_ige_encrypt).
+
+    iv is 32 bytes: iv[:16] is the previous ciphertext block (c0),
+    iv[16:] is the previous plaintext block (p0).
+    p_i = AES_decrypt(c_i XOR p_{i-1}) XOR c_{i-1}
+    """
+    if len(iv) != 32:
+        raise ValueError("IGE IV must be 32 bytes")
+    if len(data) % BLOCK_SIZE != 0:
+        raise ValueError("IGE data length must be a multiple of 16")
+
+    ecb = AES.new(key, AES.MODE_ECB)
+    prev_cipher = int.from_bytes(iv[:16], "big")
+    prev_plain = int.from_bytes(iv[16:], "big")
+    out = bytearray()
+
+    for i in range(0, len(data), BLOCK_SIZE):
+        block = data[i : i + BLOCK_SIZE]
+        cipher_int = int.from_bytes(block, "big")
+        decrypted = ecb.decrypt((cipher_int ^ prev_plain).to_bytes(16, "big"))
+        plain_int = int.from_bytes(decrypted, "big") ^ prev_cipher
+        out += plain_int.to_bytes(16, "big")
+        prev_cipher, prev_plain = cipher_int, plain_int
+
+    return bytes(out)
+
+
 def aes_decrypt_local(src: bytes, auth_key: bytes, key128: bytes) -> bytes:
     x = 8
     data_a = key128 + auth_key[x : x + 32]
@@ -136,7 +195,7 @@ def aes_decrypt_local(src: bytes, auth_key: bytes, key128: bytes) -> bytes:
     aes_key = key[:32]
     aes_iv = iv[:32]
 
-    dst = tgcrypto.ige256_decrypt(src, aes_key, aes_iv)
+    dst = ige256_decrypt(src, aes_key, aes_iv)
     return dst
 
 
@@ -246,15 +305,20 @@ def decrypt_tdef_payload(src_file: Path, key: bytes) -> bytes | None:
         m.update(salt[32:64])
         iv = m.digest()
 
-        data_size = file_size - 4 - 112 - 16
+        # Payload runs from the end of the 116-byte header to end of file.
+        # (Subtracting another 16 here cut the last block off every file.)
+        data_size = file_size - start
         if data_size <= 0 or data_size % BLOCK_SIZE != 0:
             return None
 
         encrypted_data = content[start : start + data_size]
-        iiv = bytearray(iv[:16])
-        iiv[15] = (iiv[15] + 3) % 256
+        # Payload starts at block 3 of the CTR stream. Advance the counter as a
+        # full 128-bit big-endian integer (like tdesktop's CtrState::incrementIv),
+        # so a carry out of the last byte propagates instead of wrapping.
+        counter = (int.from_bytes(iv[:16], "big") + 3) % (1 << 128)
+        iiv = counter.to_bytes(16, "big")
 
-        cipher = AES.new(derived_key, AES.MODE_CTR, initial_value=bytes(iiv), nonce=b"")
+        cipher = AES.new(derived_key, AES.MODE_CTR, initial_value=iiv, nonce=b"")
         return telegram_cache_plaintext(cipher.decrypt(encrypted_data))
     except Exception:
         return None
@@ -272,6 +336,7 @@ def decrypt(src_file: Path, dest_file: Path, key: bytes):
         decrypted_data = decrypt_tdef_payload(src_file, key)
         if decrypted_data is None:
             return
+        decrypted_data = strip_gzip_padding(decrypted_data)
 
         dest_file_with_ext = dest_file.with_suffix(
             get_extension(
