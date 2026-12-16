@@ -1,6 +1,6 @@
-import gzip
 import os
 import struct
+import zlib
 from hashlib import md5, pbkdf2_hmac, sha1, sha256, sha512
 from io import BytesIO
 from pathlib import Path
@@ -39,18 +39,50 @@ def telegram_cache_plaintext(data: bytes) -> bytes:
     return data
 
 
+_GZIP_MAX_CHECK_SIZE = 8 * 1024 * 1024
+_GZIP_MAX_OUTPUT = 256 * 1024 * 1024
+
+
+def _gzip_stream_end(data: bytes) -> int | None:
+    """Return the offset where the first gzip member ends, or None if truncated.
+
+    Cache payloads are padded to the 16-byte AES block with 0-15 random bytes,
+    so anything after the gzip stream is padding, not a second member.
+    """
+    if len(data) < 18 or data[:2] != b"\x1f\x8b":
+        return None
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    pending = data
+    total = 0
+    try:
+        # Decompress in bounded steps and discard the output, so a gzip bomb
+        # can neither hold much memory nor run for too long.
+        while pending and not d.eof:
+            total += len(d.decompress(pending, 1024 * 1024))
+            if total > _GZIP_MAX_OUTPUT:
+                return None
+            pending = d.unconsumed_tail
+    except zlib.error:
+        return None
+    if not d.eof:
+        return None
+    return len(data) - len(d.unused_data)
+
+
 def _gzip_stream_complete(data: bytes) -> bool:
     if len(data) < 10 or data[:2] != b"\x1f\x8b":
         return False
-    if len(data) > 8 * 1024 * 1024:
+    if len(data) > _GZIP_MAX_CHECK_SIZE:
         return True
-    try:
-        gzip.decompress(data)
-        return True
-    except EOFError:
-        return False
-    except OSError:
-        return False
+    return _gzip_stream_end(data) is not None
+
+
+def strip_gzip_padding(data: bytes) -> bytes:
+    """Drop the AES block padding after a complete gzip stream."""
+    if data[:2] != b"\x1f\x8b" or len(data) > _GZIP_MAX_CHECK_SIZE:
+        return data
+    end = _gzip_stream_end(data)
+    return data[:end] if end is not None else data
 
 
 def read_tdf(file: Path) -> tuple[bytes, int]:
@@ -304,6 +336,7 @@ def decrypt(src_file: Path, dest_file: Path, key: bytes):
         decrypted_data = decrypt_tdef_payload(src_file, key)
         if decrypted_data is None:
             return
+        decrypted_data = strip_gzip_padding(decrypted_data)
 
         dest_file_with_ext = dest_file.with_suffix(
             get_extension(
