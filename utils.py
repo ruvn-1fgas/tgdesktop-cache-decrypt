@@ -251,10 +251,13 @@ def decrypt_tdef_payload(src_file: Path, key: bytes) -> bytes | None:
             return None
 
         encrypted_data = content[start : start + data_size]
-        iiv = bytearray(iv[:16])
-        iiv[15] = (iiv[15] + 3) % 256
+        # Payload starts at block 3 of the CTR stream. Advance the counter as a
+        # full 128-bit big-endian integer (like tdesktop's CtrState::incrementIv),
+        # so a carry out of the last byte propagates instead of wrapping.
+        counter = (int.from_bytes(iv[:16], "big") + 3) % (1 << 128)
+        iiv = counter.to_bytes(16, "big")
 
-        cipher = AES.new(derived_key, AES.MODE_CTR, initial_value=bytes(iiv), nonce=b"")
+        cipher = AES.new(derived_key, AES.MODE_CTR, initial_value=iiv, nonce=b"")
         return telegram_cache_plaintext(cipher.decrypt(encrypted_data))
     except Exception:
         return None

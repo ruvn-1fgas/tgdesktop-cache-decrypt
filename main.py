@@ -9,11 +9,35 @@ from account import extract_all, save_json
 from settings import (
     ACCOUNT_OUTPUT_DIR,
     COMBINE_EXTENSIONS,
+    DECRYPTED_COMBINED_DIR,
+    DECRYPTED_DIR,
     KEY_PATH,
     TELEGRAM_PATH,
     USER_DATA_DIR,
+    USER_DATA_DIR_PREFIX,
 )
 from utils import decrypt, decrypt_key, get_local_key, read_steams, read_tdf
+
+
+def ensure_dir(path: Path, *, wipe: bool = True) -> None:
+    if wipe and path.exists():
+        shutil.rmtree(path)
+
+    path.mkdir(parents=True, exist_ok=True)
+
+
+def get_user_data_dirs(tdata: Path = TELEGRAM_PATH) -> list[Path]:
+    """Media cache folders: user_data for the first account, user_data#N for others."""
+    dirs = [
+        d
+        for d in tdata.iterdir()
+        if d.is_dir()
+        and (
+            d.name == USER_DATA_DIR_PREFIX
+            or d.name.startswith(USER_DATA_DIR_PREFIX + "#")
+        )
+    ]
+    return sorted(dirs, key=lambda d: d.name)
 
 
 def get_files(folder: Path = USER_DATA_DIR) -> list[Path]:
@@ -111,6 +135,8 @@ def _print_account_stats(accounts: list[dict]) -> None:
 
 
 def main():
+    for out_dir in (ACCOUNT_OUTPUT_DIR, DECRYPTED_DIR, DECRYPTED_COMBINED_DIR):
+        ensure_dir(out_dir)
 
     key_data, version = read_tdf(KEY_PATH)
     salt, key_encrypted, info_encrypted = read_steams(key_data)
@@ -122,28 +148,29 @@ def main():
     accounts = extract_all(TELEGRAM_PATH, key_decrypted)
     save_json(accounts, ACCOUNT_OUTPUT_DIR)
 
-    files = get_files()
-    print(f"Found {len(files)} files in {USER_DATA_DIR}")
+    files = []
+    for user_data_dir in get_user_data_dirs():
+        dir_files = get_files(user_data_dir)
+        print(f"Found {len(dir_files)} files in {user_data_dir}")
+        files.extend(dir_files)
 
     for file in tqdm(files, desc="Decrypting files"):
         decrypt(
             src_file=file,
-            dest_file=Path("decrypted") / file.relative_to(TELEGRAM_PATH),
+            dest_file=DECRYPTED_DIR / file.relative_to(TELEGRAM_PATH),
             key=key_decrypted,
         )
 
-    print_decrypted_stats(Path("decrypted"))
+    print_decrypted_stats(DECRYPTED_DIR)
 
-    files = get_files(Path("decrypted"))
+    files = get_files(DECRYPTED_DIR)
     for file in tqdm(files, desc="Combining files"):
         if not file.suffix.lstrip(".").lower() in COMBINE_EXTENSIONS:
             continue
-        dest_file = Path("decrypted_combined") / file.name
+        dest_file = DECRYPTED_COMBINED_DIR / file.name
         counter = 1
         while dest_file.exists():
-            dest_file = (
-                Path("decrypted_combined") / f"{file.stem}_{counter}{file.suffix}"
-            )
+            dest_file = DECRYPTED_COMBINED_DIR / f"{file.stem}_{counter}{file.suffix}"
             counter += 1
         shutil.copy2(file, dest_file)
 
