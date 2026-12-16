@@ -273,7 +273,9 @@ def decrypt_tdef_payload(src_file: Path, key: bytes) -> bytes | None:
         m.update(salt[32:64])
         iv = m.digest()
 
-        data_size = file_size - 4 - 112 - 16
+        # Payload runs from the end of the 116-byte header to end of file.
+        # (Subtracting another 16 here cut the last block off every file.)
+        data_size = file_size - start
         if data_size <= 0 or data_size % BLOCK_SIZE != 0:
             return None
 
