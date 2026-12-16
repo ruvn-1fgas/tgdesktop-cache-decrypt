@@ -6,7 +6,6 @@ from io import BytesIO
 from pathlib import Path
 
 import filetype
-import tgcrypto
 from Crypto.Cipher import AES
 from PIL import Image, UnidentifiedImageError
 
@@ -120,6 +119,34 @@ def read_steams(data: bytes) -> list[bytes]:
     return result
 
 
+def ige256_decrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """AES-256-IGE decryption (same convention as tgcrypto / OpenSSL AES_ige_encrypt).
+
+    iv is 32 bytes: iv[:16] is the previous ciphertext block (c0),
+    iv[16:] is the previous plaintext block (p0).
+    p_i = AES_decrypt(c_i XOR p_{i-1}) XOR c_{i-1}
+    """
+    if len(iv) != 32:
+        raise ValueError("IGE IV must be 32 bytes")
+    if len(data) % BLOCK_SIZE != 0:
+        raise ValueError("IGE data length must be a multiple of 16")
+
+    ecb = AES.new(key, AES.MODE_ECB)
+    prev_cipher = int.from_bytes(iv[:16], "big")
+    prev_plain = int.from_bytes(iv[16:], "big")
+    out = bytearray()
+
+    for i in range(0, len(data), BLOCK_SIZE):
+        block = data[i : i + BLOCK_SIZE]
+        cipher_int = int.from_bytes(block, "big")
+        decrypted = ecb.decrypt((cipher_int ^ prev_plain).to_bytes(16, "big"))
+        plain_int = int.from_bytes(decrypted, "big") ^ prev_cipher
+        out += plain_int.to_bytes(16, "big")
+        prev_cipher, prev_plain = cipher_int, plain_int
+
+    return bytes(out)
+
+
 def aes_decrypt_local(src: bytes, auth_key: bytes, key128: bytes) -> bytes:
     x = 8
     data_a = key128 + auth_key[x : x + 32]
@@ -136,7 +163,7 @@ def aes_decrypt_local(src: bytes, auth_key: bytes, key128: bytes) -> bytes:
     aes_key = key[:32]
     aes_iv = iv[:32]
 
-    dst = tgcrypto.ige256_decrypt(src, aes_key, aes_iv)
+    dst = ige256_decrypt(src, aes_key, aes_iv)
     return dst
 
 
