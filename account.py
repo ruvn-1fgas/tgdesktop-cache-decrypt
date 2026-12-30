@@ -46,6 +46,9 @@ LSK = {
     "MediaLastPlaybackPositions": 0x1C,
     "BotStorages": 0x1D,
     "Prefs": 0x1E,
+    "WalletKey": 0x1F,
+    "WalletEngineKey": 0x20,
+    "WalletEngineStorages": 0x21,
 }
 
 LSK_BY_VALUE: dict[int, str] = {v: k for k, v in LSK.items()}
@@ -70,6 +73,8 @@ _LSK_SINGLE_KEY = {
     LSK["StickersOld"],
     LSK["SavedPeersOld"],
     LSK["ReportSpamStatusesOld"],
+    LSK["WalletKey"],
+    LSK["WalletEngineKey"],
 }
 
 _DBI_MTP_AUTHORIZATION = 0x4B
@@ -217,6 +222,24 @@ def parse_map(data: bytes) -> list[MapEntry]:
                         "lsk_type": lsk_type,
                         "lsk_name": lsk_name,
                         "file_keys": keys,
+                        "peer_id": None,
+                    }
+                )
+
+            elif lsk_type == LSK["WalletEngineStorages"]:
+                # count * (file_key, QString name)
+                count = read_uint32(stream)
+                keys = []
+                names = []
+                for _ in range(count):
+                    keys.append(read_uint64(stream))
+                    names.append(read_str(stream))
+                entries.append(
+                    {
+                        "lsk_type": lsk_type,
+                        "lsk_name": lsk_name,
+                        "file_keys": keys,
+                        "names": names,
                         "peer_id": None,
                     }
                 )

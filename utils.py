@@ -120,6 +120,67 @@ def read_steams(data: bytes) -> list[bytes]:
     return result
 
 
+# Telegram Desktop 7.3+ appends a KD2 trailer blob after the three legacy
+# key_datas fields. Magic is stored big-endian as 0x4B443200 ("KD2\\0").
+_KEY_DATA_MAGIC = 0x4B443200
+_KEY_DATA_FORMAT_VERSION = 2
+
+
+def read_key_data(data: bytes) -> tuple[bytes, bytes, bytes]:
+    """Parse key_datas payload into salt, encrypted local key, encrypted info.
+
+    Legacy files contain exactly three Qt blobs. Current files add a fourth
+    trailer blob (magic, format version, committed generation, wrap count).
+    With no local passcode the open wrap is still the second blob and is
+    unwrapped with the empty-passcode PBKDF2 key, same as before.
+    """
+    blobs: list[bytes] = []
+    stream = BytesIO(data)
+    while stream.tell() < len(data):
+        blobs.append(read_qt_bytearray(stream))
+        if len(blobs) > 4:
+            break
+
+    if len(blobs) < 3:
+        raise ValueError(
+            f"key_datas has {len(blobs)} blob(s), expected at least 3"
+        )
+
+    salt, key_encrypted, info_encrypted = blobs[0], blobs[1], blobs[2]
+
+    if len(blobs) == 3:
+        return salt, key_encrypted, info_encrypted
+    if len(blobs) > 4:
+        raise ValueError(
+            f"key_datas has {len(blobs)} blobs, expected 3 or 4"
+        )
+
+    trailer = blobs[3]
+    inner = BytesIO(trailer)
+    magic = read_uint32(inner)
+    format_version = read_uint32(inner)
+    _committed = read_uint32(inner)
+    wrap_count = read_uint32(inner)
+
+    if magic != _KEY_DATA_MAGIC:
+        raise ValueError(f"key_datas trailer magic mismatch: {magic:#x}")
+    if format_version > _KEY_DATA_FORMAT_VERSION:
+        raise ValueError(
+            f"unsupported key_datas format version {format_version}"
+        )
+    if wrap_count:
+        raise RuntimeError(
+            "Telegram Desktop local passcode is enabled; "
+            "this tool opens key_datas only when no passcode wrap is present"
+        )
+    if not key_encrypted:
+        raise RuntimeError(
+            "key_datas open wrap is empty; a local passcode is required"
+        )
+
+    return salt, key_encrypted, info_encrypted
+
+
 def aes_decrypt_local(src: bytes, auth_key: bytes, key128: bytes) -> bytes:
     x = 8
     data_a = key128 + auth_key[x : x + 32]

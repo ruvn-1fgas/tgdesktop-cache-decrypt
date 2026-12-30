@@ -13,7 +13,7 @@ from settings import (
     TELEGRAM_PATH,
     USER_DATA_DIR,
 )
-from utils import decrypt, decrypt_key, get_local_key, read_steams, read_tdf
+from utils import decrypt, decrypt_key, get_local_key, read_key_data, read_tdf
 
 
 def get_files(folder: Path = USER_DATA_DIR) -> list[Path]:
@@ -113,7 +113,7 @@ def _print_account_stats(accounts: list[dict]) -> None:
 def main():
 
     key_data, version = read_tdf(KEY_PATH)
-    salt, key_encrypted, info_encrypted = read_steams(key_data)
+    salt, key_encrypted, info_encrypted = read_key_data(key_data)
 
     local_key = get_local_key(salt)
     key_decrypted = decrypt_key(key_encrypted, local_key)
